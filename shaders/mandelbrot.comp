@@ -1,0 +1,66 @@
+#version 450
+
+// Milestone 2: direct escape-time iteration in double precision. Milestone 5
+// replaces the body with perturbation against a reference orbit; the dispatch
+// shape, push constants and output image stay the same.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0, r32f) uniform writeonly image2D iterationImage;
+
+layout(push_constant) uniform Push {
+    dvec2 origin;      // Complex coordinate of pixel (0, 0).
+    dvec2 pixelStep;   // Complex units per pixel; y is negative (screen y grows down).
+    ivec2 imageSize;
+    int maxIterations;
+} pc;
+
+// Bailout of 256 rather than 4: the larger radius makes the smooth colouring
+// term accurate enough to hide iteration banding.
+const double kBailout = 256.0LF;
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= pc.imageSize.x || pixel.y >= pc.imageSize.y) {
+        return;
+    }
+
+    const double cx = pc.origin.x + double(pixel.x) * pc.pixelStep.x;
+    const double cy = pc.origin.y + double(pixel.y) * pc.pixelStep.y;
+
+    // The main cardioid and the period-2 bulb are the two largest interior
+    // regions; rejecting them analytically avoids iterating to the cap over most
+    // of the default view.
+    const double xOffset = cx - 0.25LF;
+    const double ySquared = cy * cy;
+    const double q = xOffset * xOffset + ySquared;
+    const bool inCardioid = q * (q + xOffset) <= 0.25LF * ySquared;
+    const double bulbX = cx + 1.0LF;
+    const bool inBulb = bulbX * bulbX + ySquared <= 0.0625LF;
+
+    float result = -1.0;  // Negative marks interior; the colour pass keys off it.
+
+    if (!inCardioid && !inBulb) {
+        double zx = 0.0LF;
+        double zy = 0.0LF;
+        double zxSquared = 0.0LF;
+        double zySquared = 0.0LF;
+        int iteration = 0;
+
+        while (iteration < pc.maxIterations && zxSquared + zySquared <= kBailout) {
+            zy = 2.0LF * zx * zy + cy;
+            zx = zxSquared - zySquared + cx;
+            zxSquared = zx * zx;
+            zySquared = zy * zy;
+            ++iteration;
+        }
+
+        if (iteration < pc.maxIterations) {
+            // Continuous escape time: n + 1 - log2(log2|z|).
+            const float magnitudeSquared = float(zxSquared + zySquared);
+            result = float(iteration) + 1.0 - log2(0.5 * log2(magnitudeSquared));
+        }
+    }
+
+    imageStore(iterationImage, pixel, vec4(result, 0.0, 0.0, 0.0));
+}

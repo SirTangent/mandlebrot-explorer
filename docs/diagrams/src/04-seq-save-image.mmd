@@ -1,0 +1,12 @@
+sequenceDiagram
+    actor U as User
+    participant A as Application
+    participant R as RenderEngine
+    participant E as ImageEncoder
+    U->>A: File → Save Image… (Ctrl+S)
+    A->>A: wait/finish pending full-res tiles (or warn if interacting)
+    A->>A: GetSaveFileName() dialog
+    A->>R: readbackImage() — color pass into linear staging<br/>image, vkQueueWaitIdle, map
+    R-->>A: RGBA8 pixels
+    A->>E: savePng(path, pixels) via WIC<br/>(IWICImagingFactory → PNG encoder)
+    A->>U: status bar: "Saved foo.png"
