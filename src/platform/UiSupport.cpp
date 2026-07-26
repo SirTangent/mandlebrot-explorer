@@ -97,6 +97,21 @@ bool copyToClipboard(HWND owner, const std::wstring& text) {
     return ok;
 }
 
+std::wstring readClipboardText(HWND owner) {
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT) || !OpenClipboard(owner)) {
+        return {};
+    }
+    std::wstring text;
+    if (HANDLE handle = GetClipboardData(CF_UNICODETEXT)) {
+        if (const auto* source = static_cast<const wchar_t*>(GlobalLock(handle))) {
+            text.assign(source);
+            GlobalUnlock(handle);
+        }
+    }
+    CloseClipboard();
+    return text;
+}
+
 std::wstring widen(std::string_view text) {
     if (text.empty()) {
         return {};

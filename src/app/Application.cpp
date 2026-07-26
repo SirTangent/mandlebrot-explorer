@@ -42,10 +42,12 @@ std::wstring fileNameOf(const std::wstring& path) {
     return slash == std::wstring::npos ? path : path.substr(slash + 1);
 }
 
-// Ctrl+C is the Copy Location accelerator, but it also has to keep meaning
-// "copy the selection" while a text field has focus.
+// Ctrl+C and Ctrl+V are the Copy/Paste Location accelerators, but they also have
+// to keep meaning "copy/paste the selection" while a text field has focus.
 bool clipboardKeyInTextField(const MSG& message) {
-    if (message.message != WM_KEYDOWN || message.wParam != 'C' ||
+    const bool clipboardKey =
+        message.wParam == 'C' || message.wParam == 'V' || message.wParam == 'X';
+    if (message.message != WM_KEYDOWN || !clipboardKey ||
         (GetKeyState(VK_CONTROL) & 0x8000) == 0) {
         return false;
     }
@@ -275,11 +277,35 @@ void Application::updateStatus() {
     statusDirty_ = false;
 }
 
-std::wstring Application::locationText() const {
+LocationValues Application::currentLocation() const {
     const int digits = viewport_.requiredDecimalDigits();
-    return ui::widen(std::format("re = {}\r\nim = {}\r\nmag = {:.6e}\r\niter = {}\r\n",
-                                 viewport_.centerXString(digits), viewport_.centerYString(digits),
-                                 viewport_.magnification(), viewport_.maxIterations()));
+    LocationValues values;
+    values.real = ui::widen(viewport_.centerXString(digits));
+    values.imag = ui::widen(viewport_.centerYString(digits));
+    values.magnification = ui::widen(std::format("{:.6e}", viewport_.magnification()));
+    values.iterations = viewport_.maxIterations();
+    return values;
+}
+
+std::wstring Application::locationText() const {
+    return formatLocationText(currentLocation());
+}
+
+void Application::applyLocation(const LocationValues& values) {
+    // Magnification first: it decides how many limbs the centre needs, and the
+    // centre is parsed to that precision.
+    const double magnification = std::wcstod(values.magnification.c_str(), nullptr);
+    if (magnification > 0.0) {
+        viewport_.setMagnification(magnification);
+    }
+    viewport_.setCenter(ui::narrow(values.real), ui::narrow(values.imag));
+    if (values.iterations > 0) {
+        viewport_.setMaxIterations(values.iterations);
+    }
+    log::info("Location: {} + {}i at {:.3e}x, {} iterations", viewport_.centerXString(25),
+              viewport_.centerYString(25), viewport_.magnification(), viewport_.maxIterations());
+    syncControls();
+    onViewportChanged();
 }
 
 void Application::setIterations(int iterations) {
@@ -303,32 +329,13 @@ void Application::resetView() {
 }
 
 void Application::promptForLocation() {
-    const int digits = viewport_.requiredDecimalDigits();
-    LocationValues values;
-    values.real = ui::widen(viewport_.centerXString(digits));
-    values.imag = ui::widen(viewport_.centerYString(digits));
-    values.magnification = ui::widen(std::format("{:.6e}", viewport_.magnification()));
-    values.iterations = viewport_.maxIterations();
+    LocationValues values = currentLocation();
 
     needsRedraw_ = true;  // The dialog covered the view while it was up.
     if (!showGotoDialog(window_.instance(), window_.hwnd(), values)) {
         return;
     }
-
-    // Magnification first: it decides how many limbs the centre needs, and the
-    // centre is parsed to that precision.
-    const double magnification = std::wcstod(values.magnification.c_str(), nullptr);
-    if (magnification > 0.0) {
-        viewport_.setMagnification(magnification);
-    }
-    viewport_.setCenter(ui::narrow(values.real), ui::narrow(values.imag));
-    if (values.iterations > 0) {
-        viewport_.setMaxIterations(values.iterations);
-    }
-    log::info("Go to: {} + {}i at {:.3e}x", viewport_.centerXString(25),
-              viewport_.centerYString(25), viewport_.magnification());
-    syncControls();
-    onViewportChanged();
+    applyLocation(values);
 }
 
 void Application::copyLocation() {
@@ -337,6 +344,22 @@ void Application::copyLocation() {
     } else {
         message_ = L"Clipboard unavailable";
     }
+    statusDirty_ = true;
+}
+
+void Application::pasteLocation() {
+    // Seeded with the current view so a partial paste -- someone selecting only
+    // the two coordinate lines, say -- keeps the zoom and iteration count it
+    // does not mention.
+    LocationValues values = currentLocation();
+    if (!parseLocationText(ui::readClipboardText(window_.hwnd()), values)) {
+        message_ = L"Clipboard has no location";
+        statusDirty_ = true;
+        log::warn("Paste: the clipboard does not contain a location");
+        return;
+    }
+    applyLocation(values);
+    message_ = L"Location pasted";
     statusDirty_ = true;
 }
 
@@ -447,6 +470,9 @@ void Application::onCommand(int commandId) {
             break;
         case kCmdCopyLocation:
             copyLocation();
+            break;
+        case kCmdPasteLocation:
+            pasteLocation();
             break;
         case kCmdIncreaseIterations:
             setIterations(viewport_.maxIterations() * 2);
@@ -743,6 +769,68 @@ void Application::runSelfTestStep(uint32_t frame) {
         case 280:
             checkOrbitAtDepth("1e100", 8);
             return;
+
+        case 284: {
+            // Copy and paste have to be exact inverses at a depth where the
+            // centre needs a hundred digits, or a location can be shared but not
+            // returned to.
+            const std::wstring before = locationText();
+
+            LocationValues parsed;
+            if (!parseLocationText(before, parsed)) {
+                log::error("Self test: the copied location did not parse back");
+                selfTestFailed_ = true;
+                return;
+            }
+            viewport_.reset();
+            applyLocation(parsed);
+            if (locationText() != before) {
+                log::error("Self test: location round trip changed the view");
+                selfTestFailed_ = true;
+            } else {
+                log::info("Self test: location round-tripped through its own text form");
+            }
+
+            // The clipboard itself, when the OS will lend it to us. Another
+            // process can hold it, so a failure here is not the app's fault.
+            if (ui::copyToClipboard(window_.hwnd(), before)) {
+                LocationValues fromClipboard;
+                if (!parseLocationText(ui::readClipboardText(window_.hwnd()), fromClipboard) ||
+                    formatLocationText(fromClipboard) != before) {
+                    log::error("Self test: the location did not survive the clipboard");
+                    selfTestFailed_ = true;
+                } else {
+                    log::info("Self test: location round-tripped through the clipboard");
+                }
+            } else {
+                log::warn("Self test: clipboard unavailable, skipped that half of the check");
+            }
+            return;
+        }
+
+        case 286: {
+            // The tolerant forms the parser promises to accept.
+            const wchar_t* variants[] = {
+                L"real: -0.5\nimaginary: 0.25\nzoom: 1e6\niterations: 900",
+                L"--goto=-0.5,0.25,1e6,900",
+                L"-0.5,0.25,1e6,900",
+                L"  mag = 1e6 \r\n iter = 900 \r\n re = -0.5 \r\n im = 0.25 \r\n",
+            };
+            for (const wchar_t* variant : variants) {
+                LocationValues parsed;
+                if (!parseLocationText(variant, parsed) || parsed.real != L"-0.5" ||
+                    parsed.imag != L"0.25" || parsed.iterations != 900) {
+                    log::error("Self test: failed to parse a documented location form");
+                    selfTestFailed_ = true;
+                }
+            }
+            LocationValues rejected;
+            if (parseLocationText(L"not a location at all", rejected)) {
+                log::error("Self test: parsed a location out of arbitrary text");
+                selfTestFailed_ = true;
+            }
+            return;
+        }
 
         case 282: {
             // Panning by a pixel has to stay meaningful at a depth where the

@@ -5,17 +5,9 @@
 #include <functional>
 #include <string>
 
-namespace mex {
+#include "util/LocationText.h"
 
-// Full-precision location, as text. Decimal strings rather than numbers because
-// a deep-zoom centre does not survive a round trip through double (design
-// review §10 P2).
-struct LocationValues {
-    std::wstring real;
-    std::wstring imag;
-    std::wstring magnification;
-    int iterations = 0;
-};
+namespace mex {
 
 // Shows the modal Go-to-location dialog seeded with `values`, and overwrites it
 // with what the user entered. Returns false if the dialog was cancelled.

@@ -56,6 +56,7 @@ add_library(mex-core STATIC
     src/math/OrbitWorker.cpp
     src/math/ReferenceOrbit.cpp
     src/math/Viewport.cpp
+    src/util/LocationText.cpp
 )
 target_include_directories(mex-core PUBLIC src)
 target_compile_definitions(mex-core PUBLIC NOMINMAX)
@@ -133,10 +134,15 @@ target_link_libraries(test-bigfloat PRIVATE mex-core)
 add_executable(test-orbit tests/test_orbit.cpp)
 target_link_libraries(test-orbit PRIVATE mex-core)
 
+add_executable(test-location tests/test_location.cpp)
+target_link_libraries(test-location PRIVATE mex-core)
+
 if(MSVC)
     target_compile_options(test-bigfloat PRIVATE /W4 /permissive- /utf-8)
     target_compile_options(test-orbit PRIVATE /W4 /permissive- /utf-8)
+    target_compile_options(test-location PRIVATE /W4 /permissive- /utf-8)
 endif()
 
 add_test(NAME bigfloat COMMAND test-bigfloat)
 add_test(NAME orbit COMMAND test-orbit)
+add_test(NAME location COMMAND test-location)

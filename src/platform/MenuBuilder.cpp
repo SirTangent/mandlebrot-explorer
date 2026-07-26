@@ -46,6 +46,7 @@ HMENU MenuBuilder::build(const std::vector<std::wstring>& paletteNames) {
     AppendMenuW(viewMenu, MF_STRING, kCmdResetView, L"&Reset View\tCtrl+0");
     AppendMenuW(viewMenu, MF_STRING, kCmdGotoLocation, L"&Go to Location…\tCtrl+G");
     AppendMenuW(viewMenu, MF_STRING, kCmdCopyLocation, L"&Copy Location\tCtrl+C");
+    AppendMenuW(viewMenu, MF_STRING, kCmdPasteLocation, L"&Paste Location\tCtrl+V");
     AppendMenuW(viewMenu, MF_SEPARATOR, 0, nullptr);
     // The +/- keys are handled by the fractal view rather than the accelerator
     // table, so that typing into the iteration edit box is not intercepted.
@@ -64,6 +65,7 @@ HMENU MenuBuilder::build(const std::vector<std::wstring>& paletteNames) {
         {FVIRTKEY | FCONTROL, '0', kCmdResetView},
         {FVIRTKEY | FCONTROL, 'G', kCmdGotoLocation},
         {FVIRTKEY | FCONTROL, 'C', kCmdCopyLocation},
+        {FVIRTKEY | FCONTROL, 'V', kCmdPasteLocation},
         {FVIRTKEY, VK_F1, kCmdAbout},
     };
     accelerators_ = CreateAcceleratorTableW(const_cast<ACCEL*>(entries),

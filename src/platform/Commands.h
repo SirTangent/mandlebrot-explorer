@@ -10,6 +10,7 @@ enum Command : int {
     kCmdResetView,
     kCmdGotoLocation,
     kCmdCopyLocation,
+    kCmdPasteLocation,
     kCmdIncreaseIterations,
     kCmdDecreaseIterations,
     kCmdAbout,

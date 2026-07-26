@@ -14,6 +14,7 @@ constexpr int kIdReal = 1001;
 constexpr int kIdImag = 1002;
 constexpr int kIdMagnification = 1003;
 constexpr int kIdIterations = 1004;
+constexpr int kIdPaste = 1005;
 
 // Logical geometry.
 constexpr int kPad = 14;
@@ -49,6 +50,29 @@ LRESULT CALLBACK dialogProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                 }
                 if (id == IDCANCEL) {
                     state->running = false;
+                    return 0;
+                }
+                if (id == kIdPaste) {
+                    // Fills the fields rather than accepting outright, so a
+                    // pasted location can be checked or adjusted before the jump.
+                    LocationValues pasted;
+                    if (parseLocationText(ui::readClipboardText(hwnd), pasted)) {
+                        SetWindowTextW(state->real, pasted.real.c_str());
+                        SetWindowTextW(state->imag, pasted.imag.c_str());
+                        if (!pasted.magnification.empty()) {
+                            SetWindowTextW(state->magnification, pasted.magnification.c_str());
+                        }
+                        if (pasted.iterations > 0) {
+                            SetWindowTextW(state->iterations,
+                                           std::to_wstring(pasted.iterations).c_str());
+                        }
+                    } else {
+                        MessageBoxW(hwnd,
+                                    L"The clipboard does not contain a location.\r\n\r\n"
+                                    L"Copy one with View → Copy Location, or paste text "
+                                    L"containing re / im / mag / iter values.",
+                                    L"Go to Location", MB_ICONINFORMATION | MB_OK);
+                    }
                     return 0;
                 }
             }
@@ -139,6 +163,9 @@ bool showGotoDialog(HINSTANCE instance, HWND owner, LocationValues& values,
     const int cancelX = ui::scale(kClientWidth - kPad - kButtonWidth, dpi);
     const int okX = cancelX - buttonWidth - ui::scale(8, dpi);
 
+    CreateWindowExW(0, L"BUTTON", L"Paste", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                    ui::scale(kPad, dpi), buttonY, buttonWidth, buttonHeight, hwnd,
+                    reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdPaste)), instance, nullptr);
     CreateWindowExW(0, L"BUTTON", L"Go", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, okX,
                     buttonY, buttonWidth, buttonHeight, hwnd,
                     reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDOK)), instance, nullptr);

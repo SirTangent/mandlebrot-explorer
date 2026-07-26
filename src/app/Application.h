@@ -13,6 +13,7 @@
 #include "math/Viewport.h"
 #include "platform/MainWindow.h"
 #include "render/RenderEngine.h"
+#include "util/LocationText.h"
 
 namespace mex {
 
@@ -68,6 +69,9 @@ private:
     void resetView();
     void promptForLocation();
     void copyLocation();
+    void pasteLocation();
+    void applyLocation(const LocationValues& values);
+    LocationValues currentLocation() const;
     void showAbout();
     void saveImage();
     void servicePendingSave();

@@ -23,6 +23,9 @@ std::wstring textOf(HWND window);
 
 bool copyToClipboard(HWND owner, const std::wstring& text);
 
+// Empty when the clipboard holds no text, or cannot be opened.
+std::wstring readClipboardText(HWND owner);
+
 std::wstring widen(std::string_view text);
 std::string narrow(std::wstring_view text);
 
