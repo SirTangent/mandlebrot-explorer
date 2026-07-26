@@ -42,6 +42,11 @@ public:
     int requiredPrecisionBits() const;
     int requiredLimbs() const;
 
+    // Decimal fraction digits needed to name the centre unambiguously at the
+    // current scale. Five digits identify a region the size of the whole set at
+    // deep zoom, so anything user-visible has to ask (design review §10 P2).
+    int requiredDecimalDigits() const;
+
     std::string centerXString(int fractionDigits) const { return centerX_.toString(fractionDigits); }
     std::string centerYString(int fractionDigits) const { return centerY_.toString(fractionDigits); }
 

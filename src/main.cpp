@@ -12,6 +12,19 @@
 
 namespace {
 
+// The command line only ever carries ASCII paths and numbers here; anything
+// else is dropped rather than mangled through the active code page.
+std::string narrowAscii(std::wstring_view text) {
+    std::string result;
+    result.reserve(text.size());
+    for (wchar_t c : text) {
+        if (c < 128) {
+            result.push_back(static_cast<char>(c));
+        }
+    }
+    return result;
+}
+
 mex::AppOptions parseCommandLine(bool& attachConsole) {
     mex::AppOptions options;
     attachConsole = false;
@@ -59,14 +72,13 @@ mex::AppOptions parseCommandLine(bool& attachConsole) {
                 }
             }
         } else if (arg.starts_with(L"--capture=")) {
-            const std::wstring payload(arg.substr(10));
-            std::string narrow;
-            for (wchar_t c : payload) {
-                if (c < 128) {
-                    narrow.push_back(static_cast<char>(c));
-                }
-            }
-            options.capturePath = narrow;
+            options.capturePath = narrowAscii(arg.substr(10));
+            attachConsole = true;
+        } else if (arg.starts_with(L"--capture-window=")) {
+            options.captureWindowPath = narrowAscii(arg.substr(17));
+            attachConsole = true;
+        } else if (arg.starts_with(L"--capture-dialog=")) {
+            options.captureDialogPath = narrowAscii(arg.substr(17));
             attachConsole = true;
         } else if (arg == L"--console") {
             attachConsole = true;

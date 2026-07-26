@@ -1,7 +1,10 @@
 #include "platform/MainWindow.h"
 
+#include <commctrl.h>
 #include <windowsx.h>  // GET_X_LPARAM / GET_Y_LPARAM
 
+#include "platform/Commands.h"
+#include "platform/UiSupport.h"
 #include "util/Log.h"
 
 #include <algorithm>
@@ -18,12 +21,11 @@ constexpr const wchar_t* kFractalClass = L"MandelbrotExplorerFractalView";
 constexpr UINT_PTR kResizeTimerId = 1;
 constexpr UINT kResizeTimerMs = 10;
 
-constexpr int kMinClientWidth = 320;
-constexpr int kMinClientHeight = 240;
+// Smallest usable fractal area; the chrome is added on top of this.
+constexpr int kMinFractalWidth = 320;
+constexpr int kMinFractalHeight = 240;
 
-int scaleForDpi(int value, UINT dpi) {
-    return MulDiv(value, static_cast<int>(dpi), USER_DEFAULT_SCREEN_DPI);
-}
+constexpr DWORD kMainStyle = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
 
 }  // namespace
 
@@ -65,31 +67,63 @@ void MainWindow::registerClasses(HINSTANCE instance) {
 }
 
 void MainWindow::create(HINSTANCE instance, const wchar_t* title, int logicalWidth,
-                        int logicalHeight, WindowCallbacks callbacks) {
+                        int logicalHeight, const std::vector<std::wstring>& paletteNames,
+                        WindowCallbacks callbacks) {
     instance_ = instance;
     callbacks_ = std::move(callbacks);
 
+    INITCOMMONCONTROLSEX controls{};
+    controls.dwSize = sizeof(controls);
+    controls.dwICC = ICC_BAR_CLASSES | ICC_STANDARD_CLASSES;
+    InitCommonControlsEx(&controls);
+
     registerClasses(instance);
 
-    const UINT dpi = GetDpiForSystem();
-    RECT rect{0, 0, scaleForDpi(logicalWidth, dpi), scaleForDpi(logicalHeight, dpi)};
-    AdjustWindowRectExForDpi(&rect, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
+    // The menu exists before the window so its height is included in the
+    // requested client size.
+    HMENU menu = menu_.build(paletteNames);
 
-    hwnd_ = CreateWindowExW(0, kMainClass, title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                            CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left,
-                            rect.bottom - rect.top, nullptr, nullptr, instance, this);
+    dpi_ = GetDpiForSystem();
+    RECT rect{0, 0, ui::scale(logicalWidth, dpi_), ui::scale(logicalHeight, dpi_)};
+    AdjustWindowRectExForDpi(&rect, kMainStyle, TRUE, 0, dpi_);
+
+    hwnd_ = CreateWindowExW(0, kMainClass, title, kMainStyle, CW_USEDEFAULT, CW_USEDEFAULT,
+                            rect.right - rect.left, rect.bottom - rect.top, nullptr, menu, instance,
+                            this);
     if (!hwnd_) {
         throw std::runtime_error("CreateWindowExW failed for the main window.");
     }
+    dpi_ = GetDpiForWindow(hwnd_);
 
-    fractalHwnd_ = CreateWindowExW(0, kFractalClass, L"", WS_CHILD | WS_VISIBLE, 0, 0, 1, 1,
-                                   hwnd_, nullptr, instance, this);
+    fractalHwnd_ = CreateWindowExW(0, kFractalClass, L"", WS_CHILD | WS_VISIBLE, 0, 0, 1, 1, hwnd_,
+                                   nullptr, instance, this);
     if (!fractalHwnd_) {
         throw std::runtime_error("CreateWindowExW failed for the fractal view.");
     }
 
+    PanelCallbacks panelCallbacks;
+    panelCallbacks.onIterations = [this](int iterations) {
+        if (callbacks_.onIterationsChanged) {
+            callbacks_.onIterationsChanged(iterations);
+        }
+    };
+    panelCallbacks.onPalette = [this](int index) {
+        if (callbacks_.onPaletteChanged) {
+            callbacks_.onPaletteChanged(index);
+        }
+    };
+    panelCallbacks.onCommand = [this](int id) {
+        if (callbacks_.onCommand) {
+            callbacks_.onCommand(id);
+        }
+    };
+    panel_.create(instance, hwnd_, dpi_, std::move(panelCallbacks));
+    panel_.setPalettes(paletteNames);
+
+    status_.create(instance, hwnd_, dpi_);
+
     layout();
-    log::info("Window created at {}x{} logical ({} DPI)", logicalWidth, logicalHeight, dpi);
+    log::info("Window created at {}x{} logical ({} DPI)", logicalWidth, logicalHeight, dpi_);
 }
 
 void MainWindow::show(int showCommand) {
@@ -108,10 +142,22 @@ void MainWindow::fractalSize(uint32_t& width, uint32_t& height) const {
     }
 }
 
+void MainWindow::setIterations(int iterations) {
+    panel_.setIterations(iterations);
+}
+
+void MainWindow::setPalette(int index) {
+    panel_.setPalette(index);
+    menu_.setPalette(index);
+}
+
+void MainWindow::setStatus(StatusBarView::Part part, const std::wstring& text) {
+    status_.setText(part, text);
+}
+
 void MainWindow::resizeClientArea(int width, int height) {
     RECT rect{0, 0, width, height};
-    const UINT dpi = GetDpiForWindow(hwnd_);
-    AdjustWindowRectExForDpi(&rect, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
+    AdjustWindowRectExForDpi(&rect, kMainStyle, TRUE, 0, GetDpiForWindow(hwnd_));
     SetWindowPos(hwnd_, nullptr, 0, 0, rect.right - rect.left, rect.bottom - rect.top,
                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
@@ -122,11 +168,21 @@ void MainWindow::layout() {
     }
     RECT client{};
     GetClientRect(hwnd_, &client);
+    const int clientWidth = static_cast<int>(client.right - client.left);
+    const int clientHeight = static_cast<int>(client.bottom - client.top);
 
-    // Milestone 1: the fractal view owns the whole client area. Milestone 3
-    // carves out the control panel and status bar here.
-    SetWindowPos(fractalHwnd_, nullptr, 0, 0, client.right - client.left,
-                 client.bottom - client.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    status_.relayout(clientWidth);
+    const int statusHeight = status_.height();
+
+    const int panelWidth = std::min(ui::scale(ControlPanel::kLogicalWidth, dpi_), clientWidth);
+    const int contentHeight = std::max(clientHeight - statusHeight, 0);
+    const int fractalWidth = std::max(clientWidth - panelWidth, 0);
+
+    const RECT panelArea{clientWidth - panelWidth, 0, clientWidth, contentHeight};
+    panel_.setBounds(panelArea);
+
+    SetWindowPos(fractalHwnd_, nullptr, 0, 0, fractalWidth, contentHeight,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 void MainWindow::notifyResize() {
@@ -180,6 +236,28 @@ LRESULT MainWindow::mainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
             }
             return 0;
 
+        case WM_COMMAND:
+            // Menu items and accelerators arrive with a null control handle;
+            // the panel's own controls are handled by the panel window.
+            if (lParam == 0 && callbacks_.onCommand) {
+                callbacks_.onCommand(LOWORD(wParam));
+                return 0;
+            }
+            break;
+
+        case WM_NOTIFY: {
+            const auto* header = reinterpret_cast<const NMHDR*>(lParam);
+            if (header && header->hwndFrom == status_.hwnd() && header->code == NM_DBLCLK) {
+                // Double-clicking the coordinates copies them: the status bar
+                // can only show a truncated centre (design review §10 P2).
+                if (callbacks_.onCommand) {
+                    callbacks_.onCommand(kCmdCopyLocation);
+                }
+                return 0;
+            }
+            break;
+        }
+
         case WM_PAINT: {
             PAINTSTRUCT paint{};
             BeginPaint(hwnd, &paint);
@@ -191,9 +269,12 @@ LRESULT MainWindow::mainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
         }
 
         case WM_GETMINMAXINFO: {
-            const UINT dpi = GetDpiForWindow(hwnd);
-            RECT rect{0, 0, scaleForDpi(kMinClientWidth, dpi), scaleForDpi(kMinClientHeight, dpi)};
-            AdjustWindowRectExForDpi(&rect, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
+            const UINT dpi = hwnd_ ? GetDpiForWindow(hwnd) : GetDpiForSystem();
+            const int minWidth =
+                ui::scale(kMinFractalWidth + ControlPanel::kLogicalWidth, dpi);
+            const int minHeight = ui::scale(kMinFractalHeight, dpi) + status_.height();
+            RECT rect{0, 0, minWidth, minHeight};
+            AdjustWindowRectExForDpi(&rect, kMainStyle, TRUE, 0, dpi);
             auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
             info->ptMinTrackSize.x = rect.right - rect.left;
             info->ptMinTrackSize.y = rect.bottom - rect.top;
@@ -202,11 +283,16 @@ LRESULT MainWindow::mainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
 
         case WM_DPICHANGED: {
             // PerMonitorV2: adopt the suggested rect so the window keeps its
-            // physical size when it moves to a differently scaled monitor.
+            // physical size when it moves to a differently scaled monitor, then
+            // rebuild the chrome's fonts and metrics at the new scale.
+            dpi_ = HIWORD(wParam);
+            panel_.updateDpi(dpi_);
+            status_.updateDpi(dpi_);
             const auto* suggested = reinterpret_cast<const RECT*>(lParam);
             SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
                          suggested->right - suggested->left, suggested->bottom - suggested->top,
                          SWP_NOZORDER | SWP_NOACTIVATE);
+            layout();
             return 0;
         }
 

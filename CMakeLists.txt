@@ -67,7 +67,14 @@ add_executable(mandelbrot-explorer WIN32
     src/main.cpp
     src/app/Application.cpp
     src/app/InputController.cpp
+    src/platform/ControlPanel.cpp
+    src/platform/FileDialogs.cpp
+    src/platform/GotoDialog.cpp
     src/platform/MainWindow.cpp
+    src/platform/MenuBuilder.cpp
+    src/platform/StatusBarView.cpp
+    src/platform/UiSupport.cpp
+    src/platform/WindowCapture.cpp
     src/render/ColorPass.cpp
     src/render/IterationPass.cpp
     src/render/PaletteLut.cpp
@@ -90,6 +97,7 @@ target_link_libraries(mandelbrot-explorer PRIVATE
     user32
     gdi32
     comctl32
+    comdlg32
     shell32
 )
 

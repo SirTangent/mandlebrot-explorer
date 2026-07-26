@@ -30,14 +30,8 @@ struct BmpInfoHeader {
 };
 #pragma pack(pop)
 
-}  // namespace
-
-bool writeBmp(const std::string& path, const std::vector<uint8_t>& bgra, uint32_t width,
-              uint32_t height) {
+bool writeOpened(FILE* file, const std::vector<uint8_t>& bgra, uint32_t width, uint32_t height) {
     const size_t expected = static_cast<size_t>(width) * height * 4;
-    if (width == 0 || height == 0 || bgra.size() < expected) {
-        return false;
-    }
 
     BmpFileHeader fileHeader;
     BmpInfoHeader infoHeader;
@@ -46,11 +40,6 @@ bool writeBmp(const std::string& path, const std::vector<uint8_t>& bgra, uint32_
     infoHeader.width = static_cast<int32_t>(width);
     infoHeader.height = static_cast<int32_t>(height);
     infoHeader.imageSize = static_cast<uint32_t>(expected);
-
-    FILE* file = nullptr;
-    if (fopen_s(&file, path.c_str(), "wb") != 0 || file == nullptr) {
-        return false;
-    }
 
     std::fwrite(&fileHeader, sizeof(fileHeader), 1, file);
     std::fwrite(&infoHeader, sizeof(infoHeader), 1, file);
@@ -67,8 +56,40 @@ bool writeBmp(const std::string& path, const std::vector<uint8_t>& bgra, uint32_
         std::fwrite(row.data(), 1, row.size(), file);
     }
 
+    const bool ok = std::ferror(file) == 0;
     std::fclose(file);
-    return true;
+    return ok;
+}
+
+bool argumentsValid(const std::vector<uint8_t>& bgra, uint32_t width, uint32_t height) {
+    const size_t expected = static_cast<size_t>(width) * height * 4;
+    return width != 0 && height != 0 && bgra.size() >= expected;
+}
+
+}  // namespace
+
+bool writeBmp(const std::string& path, const std::vector<uint8_t>& bgra, uint32_t width,
+              uint32_t height) {
+    if (!argumentsValid(bgra, width, height)) {
+        return false;
+    }
+    FILE* file = nullptr;
+    if (fopen_s(&file, path.c_str(), "wb") != 0 || file == nullptr) {
+        return false;
+    }
+    return writeOpened(file, bgra, width, height);
+}
+
+bool writeBmp(const std::wstring& path, const std::vector<uint8_t>& bgra, uint32_t width,
+              uint32_t height) {
+    if (!argumentsValid(bgra, width, height)) {
+        return false;
+    }
+    FILE* file = nullptr;
+    if (_wfopen_s(&file, path.c_str(), L"wb") != 0 || file == nullptr) {
+        return false;
+    }
+    return writeOpened(file, bgra, width, height);
 }
 
 }  // namespace mex

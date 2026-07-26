@@ -4,6 +4,12 @@
 
 #include <cstdint>
 #include <functional>
+#include <string>
+#include <vector>
+
+#include "platform/ControlPanel.h"
+#include "platform/MenuBuilder.h"
+#include "platform/StatusBarView.h"
 
 namespace mex {
 
@@ -20,10 +26,16 @@ struct WindowCallbacks {
     std::function<void()> onMouseUp;
     std::function<void(int x, int y, int wheelDelta)> onWheel;
     std::function<void(int virtualKey)> onKeyDown;
+
+    // Menu, accelerator and control-panel button commands (see Commands.h).
+    std::function<void(int commandId)> onCommand;
+    std::function<void(int iterations)> onIterationsChanged;
+    std::function<void(int paletteIndex)> onPaletteChanged;
 };
 
-// The top-level window plus the child HWND that owns the Vulkan surface.
-// Knows nothing about Vulkan or the fractal maths (design §2, platform layer).
+// The top-level window: menu bar, control panel, status bar, and the child HWND
+// that owns the Vulkan surface. Knows nothing about Vulkan or the fractal maths
+// (design §2, platform layer).
 class MainWindow {
 public:
     MainWindow() = default;
@@ -33,14 +45,21 @@ public:
     MainWindow& operator=(const MainWindow&) = delete;
 
     void create(HINSTANCE instance, const wchar_t* title, int logicalWidth, int logicalHeight,
-                WindowCallbacks callbacks);
+                const std::vector<std::wstring>& paletteNames, WindowCallbacks callbacks);
     void show(int showCommand);
 
+    HINSTANCE instance() const { return instance_; }
     HWND hwnd() const { return hwnd_; }
     HWND fractalHwnd() const { return fractalHwnd_; }
+    HACCEL accelerators() const { return menu_.accelerators(); }
 
     // Pixel size of the fractal child.
     void fractalSize(uint32_t& width, uint32_t& height) const;
+
+    // Reflect application state into the chrome. None of these fire callbacks.
+    void setIterations(int iterations);
+    void setPalette(int index);
+    void setStatus(StatusBarView::Part part, const std::wstring& text);
 
     // Used by --selftest to exercise swapchain recreation without a human.
     void resizeClientArea(int width, int height);
@@ -64,7 +83,13 @@ private:
     HWND hwnd_ = nullptr;
     HWND fractalHwnd_ = nullptr;
     HBRUSH background_ = nullptr;
+
+    MenuBuilder menu_;
+    ControlPanel panel_;
+    StatusBarView status_;
+
     WindowCallbacks callbacks_;
+    UINT dpi_ = USER_DEFAULT_SCREEN_DPI;
     bool inModalLoop_ = false;
 };
 

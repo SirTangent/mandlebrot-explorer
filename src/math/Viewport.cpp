@@ -36,6 +36,13 @@ int Viewport::requiredPrecisionBits() const {
     return static_cast<int>(std::ceil(bits)) + 64;
 }
 
+int Viewport::requiredDecimalDigits() const {
+    const double bits = std::max(0.0, -std::log2(unitsPerPixel()));
+    // log2(10); plus a few digits so the printed value round-trips back to the
+    // same pixel rather than its neighbour.
+    return static_cast<int>(std::ceil(bits / 3.321928094887362)) + 4;
+}
+
 int Viewport::requiredLimbs() const {
     // One limb for the integer part, the rest for fraction.
     return 1 + (requiredPrecisionBits() + BigFloat::kBitsPerLimb - 1) / BigFloat::kBitsPerLimb;
