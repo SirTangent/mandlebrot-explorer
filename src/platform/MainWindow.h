@@ -13,6 +13,10 @@
 
 namespace mex {
 
+// Posted by the orbit worker thread to wake the pump. Nothing but the post
+// itself happens off the main thread (design §9).
+constexpr UINT kMessageOrbitReady = WM_APP + 1;
+
 struct WindowCallbacks {
     // Fired whenever the fractal child's pixel size changes.
     std::function<void(uint32_t width, uint32_t height)> onFractalResize;
@@ -31,6 +35,9 @@ struct WindowCallbacks {
     std::function<void(int commandId)> onCommand;
     std::function<void(int iterations)> onIterationsChanged;
     std::function<void(int paletteIndex)> onPaletteChanged;
+
+    // A reference orbit finished computing and is waiting to be collected.
+    std::function<void()> onOrbitReady;
 };
 
 // The top-level window: menu bar, control panel, status bar, and the child HWND

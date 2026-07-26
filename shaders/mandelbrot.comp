@@ -1,23 +1,39 @@
 #version 450
 
-// Milestone 2: direct escape-time iteration in double precision. Milestone 5
-// replaces the body with perturbation against a reference orbit; the dispatch
-// shape, push constants and output image stay the same.
+// Perturbation iteration against a CPU-computed reference orbit.
+//
+// For a pixel c = C_ref + dc, writing z_n = Z_n + d_n gives
+//     d_{n+1} = 2*Z_n*d_n + d_n^2 + dc
+// which never needs the absolute coordinate. dc is of the order of the view
+// size, so a double holds it with full relative precision at any zoom the
+// exponent range allows -- that is what lifts the ~1e13 ceiling of the direct
+// iteration this replaced (design §2).
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(binding = 0, r32f) uniform writeonly image2D iterationImage;
 
+// Z_n for n in [0, orbitLength).
+layout(std430, binding = 1) readonly buffer Orbit {
+    dvec2 z[];
+} orbit;
+
 layout(push_constant) uniform Push {
-    dvec2 origin;      // Complex coordinate of pixel (0, 0).
-    dvec2 pixelStep;   // Complex units per pixel; y is negative (screen y grows down).
+    dvec2 deltaOrigin;  // dc of pixel (0, 0), relative to the reference.
+    dvec2 pixelStep;    // Complex units per pixel; y is negative (screen y grows down).
     ivec2 imageSize;
     int maxIterations;
+    int orbitLength;
 } pc;
 
 // Bailout of 256 rather than 4: the larger radius makes the smooth colouring
 // term accurate enough to hide iteration banding.
 const double kBailout = 256.0LF;
+
+// Below this pixel size the analytic interior test stops being meaningful: a
+// double cannot separate the pixels of the view from each other, so the test
+// would classify the whole image identically instead of resolving the boundary.
+const double kInteriorTestMinStep = 1.0e-13LF;
 
 void main() {
     const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
@@ -25,40 +41,67 @@ void main() {
         return;
     }
 
-    const double cx = pc.origin.x + double(pixel.x) * pc.pixelStep.x;
-    const double cy = pc.origin.y + double(pixel.y) * pc.pixelStep.y;
-
-    // The main cardioid and the period-2 bulb are the two largest interior
-    // regions; rejecting them analytically avoids iterating to the cap over most
-    // of the default view.
-    const double xOffset = cx - 0.25LF;
-    const double ySquared = cy * cy;
-    const double q = xOffset * xOffset + ySquared;
-    const bool inCardioid = q * (q + xOffset) <= 0.25LF * ySquared;
-    const double bulbX = cx + 1.0LF;
-    const bool inBulb = bulbX * bulbX + ySquared <= 0.0625LF;
+    const dvec2 dc = pc.deltaOrigin + dvec2(double(pixel.x) * pc.pixelStep.x,
+                                            double(pixel.y) * pc.pixelStep.y);
 
     float result = -1.0;  // Negative marks interior; the colour pass keys off it.
 
-    if (!inCardioid && !inBulb) {
-        double zx = 0.0LF;
-        double zy = 0.0LF;
-        double zxSquared = 0.0LF;
-        double zySquared = 0.0LF;
-        int iteration = 0;
+    bool interior = false;
+    if (pc.orbitLength >= 2 && abs(pc.pixelStep.x) > kInteriorTestMinStep) {
+        // Z_1 == C_ref, since Z_0 is zero. The main cardioid and the period-2
+        // bulb are the two largest interior regions; rejecting them analytically
+        // avoids iterating to the cap over most of the default view.
+        const dvec2 c = orbit.z[1] + dc;
+        const double xOffset = c.x - 0.25LF;
+        const double ySquared = c.y * c.y;
+        const double q = xOffset * xOffset + ySquared;
+        const double bulbX = c.x + 1.0LF;
+        interior = q * (q + xOffset) <= 0.25LF * ySquared ||
+                   bulbX * bulbX + ySquared <= 0.0625LF;
+    }
 
-        while (iteration < pc.maxIterations && zxSquared + zySquared <= kBailout) {
-            zy = 2.0LF * zx * zy + cy;
-            zx = zxSquared - zySquared + cx;
-            zxSquared = zx * zx;
-            zySquared = zy * zy;
+    if (!interior && pc.orbitLength >= 2) {
+        dvec2 delta = dvec2(0.0LF, 0.0LF);
+        int reference = 0;  // Index of Z_n this delta is measured against.
+        int iteration = 0;
+        double magnitudeSquared = 0.0LF;
+        bool escaped = false;
+
+        while (iteration < pc.maxIterations) {
+            const dvec2 Z = orbit.z[reference];
+            const dvec2 d = delta;
+
+            delta = dvec2(2.0LF * (Z.x * d.x - Z.y * d.y) + (d.x * d.x - d.y * d.y) + dc.x,
+                          2.0LF * (Z.x * d.y + Z.y * d.x) + 2.0LF * d.x * d.y + dc.y);
+            ++reference;
             ++iteration;
+
+            const dvec2 z = orbit.z[reference] + delta;
+            magnitudeSquared = z.x * z.x + z.y * z.y;
+            if (magnitudeSquared > kBailout) {
+                escaped = true;
+                break;
+            }
+
+            // Rebasing (Zhuoran): when the true value is smaller than the delta,
+            // the delta has lost all its significance against this reference, so
+            // adopt the true value and start again from Z_0. One reference orbit
+            // then covers the whole image without glitches.
+            //
+            // The second half of the test is what makes a truncated reference
+            // safe: running out of orbit forces the same restart, so an escaping
+            // or still-growing reference is never indexed past its end (design
+            // review §10 P2).
+            const double deltaSquared = delta.x * delta.x + delta.y * delta.y;
+            if (magnitudeSquared < deltaSquared || reference >= pc.orbitLength - 1) {
+                delta = z;
+                reference = 0;
+            }
         }
 
-        if (iteration < pc.maxIterations) {
+        if (escaped) {
             // Continuous escape time: n + 1 - log2(log2|z|).
-            const float magnitudeSquared = float(zxSquared + zySquared);
-            result = float(iteration) + 1.0 - log2(0.5 * log2(magnitudeSquared));
+            result = float(iteration) + 1.0 - log2(0.5 * log2(float(magnitudeSquared)));
         }
     }
 

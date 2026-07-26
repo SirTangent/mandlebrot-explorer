@@ -53,6 +53,8 @@ add_custom_target(shaders DEPENDS ${SHADER_OUTPUTS} SOURCES ${SHADER_SOURCES})
 
 add_library(mex-core STATIC
     src/math/BigFloat.cpp
+    src/math/OrbitWorker.cpp
+    src/math/ReferenceOrbit.cpp
     src/math/Viewport.cpp
 )
 target_include_directories(mex-core PUBLIC src)
@@ -127,8 +129,14 @@ source_group("Shaders" FILES ${SHADER_SOURCES})
 
 add_executable(test-bigfloat tests/test_bigfloat.cpp)
 target_link_libraries(test-bigfloat PRIVATE mex-core)
+
+add_executable(test-orbit tests/test_orbit.cpp)
+target_link_libraries(test-orbit PRIVATE mex-core)
+
 if(MSVC)
     target_compile_options(test-bigfloat PRIVATE /W4 /permissive- /utf-8)
+    target_compile_options(test-orbit PRIVATE /W4 /permissive- /utf-8)
 endif()
 
 add_test(NAME bigfloat COMMAND test-bigfloat)
+add_test(NAME orbit COMMAND test-orbit)

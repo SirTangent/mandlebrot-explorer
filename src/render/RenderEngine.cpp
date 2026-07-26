@@ -162,6 +162,11 @@ void RenderEngine::setView(const ViewParams& params) {
     computeDirty_ = true;
 }
 
+void RenderEngine::uploadOrbit(const std::vector<double>& points) {
+    iterationPass_.uploadOrbit(points.data(), points.size());
+    computeDirty_ = true;
+}
+
 void RenderEngine::setPalette(int index) {
     vkDeviceWaitIdle(ctx_.device());
     palette_.select(index);
@@ -224,15 +229,16 @@ void RenderEngine::recordCommandBuffer(VkCommandBuffer cmd, uint32_t imageIndex)
 
     const VkExtent2D extent = swapchain_.extent();
 
-    if (computeDirty_ && iterationPass_.hasImage()) {
+    if (computeDirty_ && iterationPass_.hasImage() && view_.orbitLength >= 2) {
         IterationPush push{};
-        push.originX = view_.originX;
-        push.originY = view_.originY;
+        push.deltaOriginX = view_.deltaOriginX;
+        push.deltaOriginY = view_.deltaOriginY;
         push.stepX = view_.stepX;
         push.stepY = view_.stepY;
         push.width = static_cast<int32_t>(extent.width);
         push.height = static_cast<int32_t>(extent.height);
         push.maxIterations = view_.maxIterations;
+        push.orbitLength = view_.orbitLength;
         iterationPass_.dispatch(cmd, push);
         ++computeDispatches_;
     }

@@ -2,6 +2,8 @@
 
 #include "util/Log.h"
 
+#include <cstring>
+
 namespace {
 
 const uint32_t kMandelbrotComp[] =
@@ -9,6 +11,10 @@ const uint32_t kMandelbrotComp[] =
     ;
 
 constexpr uint32_t kWorkgroupSize = 8;
+
+// Room for 4096 orbit points before the first growth; large enough that the
+// default view never reallocates.
+constexpr VkDeviceSize kInitialOrbitBytes = 4096 * 16;
 
 }  // namespace
 
@@ -21,31 +27,40 @@ IterationPass::~IterationPass() {
 void IterationPass::init(VulkanContext& ctx) {
     ctx_ = &ctx;
     createPipeline();
+    // The descriptor has to point at a real buffer from the start, even before
+    // the first orbit arrives.
+    ensureOrbitCapacity(kInitialOrbitBytes);
 }
 
 void IterationPass::createPipeline() {
-    VkDescriptorSetLayoutBinding binding{};
-    binding.binding = 0;
-    binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    binding.descriptorCount = 1;
-    binding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    VkDescriptorSetLayoutBinding bindings[2]{};
+    bindings[0].binding = 0;
+    bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    bindings[0].descriptorCount = 1;
+    bindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    bindings[1].binding = 1;
+    bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[1].descriptorCount = 1;
+    bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
     VkDescriptorSetLayoutCreateInfo layoutInfo{};
     layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    layoutInfo.bindingCount = 1;
-    layoutInfo.pBindings = &binding;
+    layoutInfo.bindingCount = 2;
+    layoutInfo.pBindings = bindings;
     vkCheck(vkCreateDescriptorSetLayout(ctx_->device(), &layoutInfo, nullptr, &descriptorLayout_),
             "vkCreateDescriptorSetLayout(iteration)");
 
-    VkDescriptorPoolSize poolSize{};
-    poolSize.type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    poolSize.descriptorCount = 1;
+    VkDescriptorPoolSize poolSizes[2]{};
+    poolSizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    poolSizes[0].descriptorCount = 1;
+    poolSizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    poolSizes[1].descriptorCount = 1;
 
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     poolInfo.maxSets = 1;
-    poolInfo.poolSizeCount = 1;
-    poolInfo.pPoolSizes = &poolSize;
+    poolInfo.poolSizeCount = 2;
+    poolInfo.pPoolSizes = poolSizes;
     vkCheck(vkCreateDescriptorPool(ctx_->device(), &poolInfo, nullptr, &descriptorPool_),
             "vkCreateDescriptorPool(iteration)");
 
@@ -163,18 +178,135 @@ void IterationPass::updateDescriptor() {
     imageInfo.imageView = imageView_;
     imageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
 
-    VkWriteDescriptorSet write{};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = descriptorSet_;
-    write.dstBinding = 0;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    write.pImageInfo = &imageInfo;
-    vkUpdateDescriptorSets(ctx_->device(), 1, &write, 0, nullptr);
+    VkDescriptorBufferInfo bufferInfo{};
+    bufferInfo.buffer = orbitBuffer_;
+    bufferInfo.offset = 0;
+    bufferInfo.range = VK_WHOLE_SIZE;
+
+    VkWriteDescriptorSet writes[2]{};
+    uint32_t count = 0;
+
+    if (imageView_) {
+        writes[count].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[count].dstSet = descriptorSet_;
+        writes[count].dstBinding = 0;
+        writes[count].descriptorCount = 1;
+        writes[count].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        writes[count].pImageInfo = &imageInfo;
+        ++count;
+    }
+    if (orbitBuffer_) {
+        writes[count].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[count].dstSet = descriptorSet_;
+        writes[count].dstBinding = 1;
+        writes[count].descriptorCount = 1;
+        writes[count].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[count].pBufferInfo = &bufferInfo;
+        ++count;
+    }
+    if (count > 0) {
+        vkUpdateDescriptorSets(ctx_->device(), count, writes, 0, nullptr);
+    }
+}
+
+namespace {
+
+void createBuffer(VulkanContext& ctx, VkDeviceSize size, VkBufferUsageFlags usage,
+                  VkMemoryPropertyFlags properties, VkBuffer& buffer, VkDeviceMemory& memory) {
+    VkBufferCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    info.size = size;
+    info.usage = usage;
+    info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    vkCheck(vkCreateBuffer(ctx.device(), &info, nullptr, &buffer), "vkCreateBuffer(orbit)");
+
+    VkMemoryRequirements requirements{};
+    vkGetBufferMemoryRequirements(ctx.device(), buffer, &requirements);
+
+    VkMemoryAllocateInfo allocInfo{};
+    allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    allocInfo.allocationSize = requirements.size;
+    allocInfo.memoryTypeIndex = ctx.findMemoryType(requirements.memoryTypeBits, properties);
+    vkCheck(vkAllocateMemory(ctx.device(), &allocInfo, nullptr, &memory),
+            "vkAllocateMemory(orbit)");
+    vkCheck(vkBindBufferMemory(ctx.device(), buffer, memory, 0), "vkBindBufferMemory(orbit)");
+}
+
+}  // namespace
+
+void IterationPass::destroyOrbitBuffers() {
+    if (!ctx_ || !ctx_->device()) {
+        return;
+    }
+    if (orbitBuffer_) {
+        vkDestroyBuffer(ctx_->device(), orbitBuffer_, nullptr);
+        orbitBuffer_ = VK_NULL_HANDLE;
+    }
+    if (orbitMemory_) {
+        vkFreeMemory(ctx_->device(), orbitMemory_, nullptr);
+        orbitMemory_ = VK_NULL_HANDLE;
+    }
+    if (stagingBuffer_) {
+        vkDestroyBuffer(ctx_->device(), stagingBuffer_, nullptr);
+        stagingBuffer_ = VK_NULL_HANDLE;
+    }
+    if (stagingMemory_) {
+        vkFreeMemory(ctx_->device(), stagingMemory_, nullptr);
+        stagingMemory_ = VK_NULL_HANDLE;
+    }
+    orbitCapacity_ = 0;
+}
+
+void IterationPass::ensureOrbitCapacity(VkDeviceSize bytes) {
+    if (bytes <= orbitCapacity_) {
+        return;
+    }
+    // Growth is rare and always outside the frame loop, so idling is cheaper
+    // than tracking the buffers for deferred deletion.
+    vkDeviceWaitIdle(ctx_->device());
+    destroyOrbitBuffers();
+
+    VkDeviceSize capacity = kInitialOrbitBytes;
+    while (capacity < bytes) {
+        capacity *= 2;
+    }
+
+    createBuffer(*ctx_, capacity,
+                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, orbitBuffer_, orbitMemory_);
+    createBuffer(*ctx_, capacity, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                 stagingBuffer_, stagingMemory_);
+
+    orbitCapacity_ = capacity;
+    log::info("Orbit buffer capacity {} KiB ({} points)", capacity / 1024, capacity / 16);
+    updateDescriptor();
+}
+
+void IterationPass::uploadOrbit(const double* points, size_t doubleCount) {
+    if (!ctx_ || doubleCount == 0) {
+        return;
+    }
+    const VkDeviceSize bytes = static_cast<VkDeviceSize>(doubleCount) * sizeof(double);
+    ensureOrbitCapacity(bytes);
+
+    void* mapped = nullptr;
+    vkCheck(vkMapMemory(ctx_->device(), stagingMemory_, 0, bytes, 0, &mapped),
+            "vkMapMemory(orbit staging)");
+    std::memcpy(mapped, points, static_cast<size_t>(bytes));
+    vkUnmapMemory(ctx_->device(), stagingMemory_);
+
+    ctx_->submitImmediate([&](VkCommandBuffer cmd) {
+        VkBufferCopy region{};
+        region.size = bytes;
+        vkCmdCopyBuffer(cmd, stagingBuffer_, orbitBuffer_, 1, &region);
+    });
 }
 
 void IterationPass::dispatch(VkCommandBuffer cmd, const IterationPush& push) {
-    if (!hasImage()) {
+    // Without at least Z_0 and Z_1 the shader has nothing to iterate against,
+    // so the previous image is left alone until the first orbit lands.
+    if (!hasImage() || push.orbitLength < 2) {
         return;
     }
 
@@ -226,6 +358,7 @@ void IterationPass::destroy() {
         return;
     }
     destroyImage();
+    destroyOrbitBuffers();
 
     if (pipeline_) {
         vkDestroyPipeline(ctx_->device(), pipeline_, nullptr);

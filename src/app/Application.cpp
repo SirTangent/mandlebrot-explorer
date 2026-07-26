@@ -85,9 +85,15 @@ int Application::run(HINSTANCE instance, int showCommand, const AppOptions& opti
         callbacks.onCommand = [this](int id) { onCommand(id); };
         callbacks.onIterationsChanged = [this](int iterations) { setIterations(iterations); };
         callbacks.onPaletteChanged = [this](int index) { setPalette(index); };
+        callbacks.onOrbitReady = [this]() { onOrbitReady(); };
 
         window_.create(instance, L"Mandelbrot Explorer", kDefaultWidth, kDefaultHeight,
                        paletteNames(), std::move(callbacks));
+
+        // The worker only ever posts; everything it produces is collected on the
+        // main thread in onOrbitReady (design §9).
+        orbitWorker_ = std::make_unique<OrbitWorker>(
+            [hwnd = window_.hwnd()]() { PostMessageW(hwnd, kMessageOrbitReady, 0, 0); });
 
         uint32_t width = 0;
         uint32_t height = 0;
@@ -108,6 +114,7 @@ int Application::run(HINSTANCE instance, int showCommand, const AppOptions& opti
         }
 
         renderer_.init(window_.fractalHwnd(), width, height);
+        requestOrbitIfNeeded();
         pushViewToRenderer();
         syncControls();
         updateStatus();
@@ -137,8 +144,8 @@ int Application::run(HINSTANCE instance, int showCommand, const AppOptions& opti
         log::error("self test reported a failed check");
         return 1;
     }
-    log::info("Clean exit after {} presented frame(s), {} compute dispatch(es)",
-              renderer_.framesPresented(), renderer_.computeDispatches());
+    log::info("Clean exit after {} presented frame(s), {} compute dispatch(es), {} orbit(s)",
+              renderer_.framesPresented(), renderer_.computeDispatches(), orbitsComputed_);
     return 0;
 }
 
@@ -158,20 +165,92 @@ void Application::pushViewToRenderer() {
 
     const double unit = viewport_.unitsPerPixel();
 
-    // Milestone 2 iterates directly in double, so the arbitrary-precision centre
-    // is collapsed here. Milestone 5 keeps the centre exact and sends deltas
-    // relative to the reference orbit instead.
     ViewParams params;
-    params.originX =
-        viewport_.centerX().toDouble() - (static_cast<double>(width) * 0.5 - 0.5) * unit;
-    params.originY =
-        viewport_.centerY().toDouble() + (static_cast<double>(height) * 0.5 - 0.5) * unit;
     params.stepX = unit;
     params.stepY = -unit;  // Screen y grows downward, the imaginary axis upward.
     params.maxIterations = viewport_.maxIterations();
+    params.orbitLength = orbit_.usable() ? orbit_.length : 0;
+
+    if (orbit_.usable()) {
+        // The centre's offset from the reference is taken in fixed point, where
+        // it is exact, and only then rounded. It is of the order of the view
+        // size, so the double keeps every bit that matters however deep the
+        // zoom -- unlike the absolute coordinate, which stops resolving
+        // adjacent pixels past about 1e13.
+        const double offsetX = (viewport_.centerX() - orbit_.centerX).toDouble();
+        const double offsetY = (viewport_.centerY() - orbit_.centerY).toDouble();
+        params.deltaOriginX = offsetX - (static_cast<double>(width) * 0.5 - 0.5) * unit;
+        params.deltaOriginY = offsetY + (static_cast<double>(height) * 0.5 - 0.5) * unit;
+    }
 
     renderer_.setView(params);
     viewDirty_ = false;
+}
+
+bool Application::orbitUsable() const {
+    if (!orbit_.usable()) {
+        return false;
+    }
+    if (orbit_.limbCount < viewport_.requiredLimbs()) {
+        return false;
+    }
+    // A reference that escaped is as long as it will ever be. One that did not
+    // has to cover the cap, or the shader spends its time rebasing instead of
+    // iterating. Rebasing keeps a short orbit *correct* either way (design
+    // review §10 P2) -- this is about quality, not safety.
+    if (!orbit_.escaped && orbit_.length < viewport_.maxIterations() + 1) {
+        return false;
+    }
+
+    // Once the reference leaves the view the deltas stop being small, which is
+    // the one thing perturbation depends on.
+    uint32_t width = 0;
+    uint32_t height = 0;
+    window_.fractalSize(width, height);
+    const double unit = viewport_.unitsPerPixel();
+    const double halfWidth = static_cast<double>(width) * 0.5 * unit;
+    const double halfHeight = static_cast<double>(height) * 0.5 * unit;
+    const double offsetX = (viewport_.centerX() - orbit_.centerX).toDouble();
+    const double offsetY = (viewport_.centerY() - orbit_.centerY).toDouble();
+    return std::abs(offsetX) <= halfWidth && std::abs(offsetY) <= halfHeight;
+}
+
+void Application::requestOrbitIfNeeded() {
+    if (!orbitWorker_ || orbitUsable()) {
+        return;
+    }
+    // Resubmitting for the same viewport would only cancel the job already
+    // running for it.
+    if (orbitPending_ && orbitRequestGeneration_ == viewport_.generation()) {
+        return;
+    }
+
+    OrbitJob job;
+    job.limbCount = std::max(viewport_.requiredLimbs(), BigFloat::kMinLimbs);
+    job.centerX = viewport_.centerX();
+    job.centerY = viewport_.centerY();
+    job.maxIterations = viewport_.maxIterations();
+    job.generation = viewport_.generation();
+
+    orbitWorker_->submit(std::move(job));
+    orbitRequestGeneration_ = viewport_.generation();
+    orbitPending_ = true;
+    statusDirty_ = true;
+}
+
+void Application::onOrbitReady() {
+    ReferenceOrbit fresh;
+    if (!orbitWorker_ || !orbitWorker_->take(fresh)) {
+        return;
+    }
+    orbit_ = std::move(fresh);
+    ++orbitsComputed_;
+    renderer_.uploadOrbit(orbit_.points);
+    log::info("Orbit: {} points ({}), {} limbs, generation {}", orbit_.length,
+              orbit_.escaped ? "escaped" : "capped", orbit_.limbCount, orbit_.generation);
+    viewDirty_ = true;
+    needsRedraw_ = true;
+    statusDirty_ = true;
 }
 
 void Application::syncControls() {
@@ -189,7 +268,10 @@ void Application::updateStatus() {
                       ui::widen(std::format("Zoom {:.3e}", viewport_.magnification())));
     window_.setStatus(StatusBarView::kPartIterations,
                       ui::widen(std::format("Iter {}", viewport_.maxIterations())));
-    window_.setStatus(StatusBarView::kPartMessage, message_);
+    // The orbit is the one thing that can take visible time, so it owns the
+    // message part while it runs.
+    window_.setStatus(StatusBarView::kPartMessage,
+                      orbitPending_ ? L"Computing reference orbit…" : message_);
     statusDirty_ = false;
 }
 
@@ -426,7 +508,14 @@ void Application::pumpAndRender(const AppOptions& options) {
             break;
         }
 
+        const bool workerBusy = orbitWorker_ && orbitWorker_->busy();
+        if (workerBusy != orbitPending_) {
+            orbitPending_ = workerBusy;
+            statusDirty_ = true;
+        }
+
         if (viewDirty_) {
+            requestOrbitIfNeeded();
             pushViewToRenderer();
         }
         if (statusDirty_) {
@@ -456,9 +545,11 @@ void Application::pumpAndRender(const AppOptions& options) {
                 }
             }
 
-            if (!options.capturePath.empty() && !cliCaptureStarted_) {
+            if (!options.capturePath.empty() && !cliCaptureStarted_ && orbit_.usable() &&
+                !orbitPending_) {
                 // Give the swapchain and the first compute dispatch a few frames
-                // to settle, then ask for the readback.
+                // to settle, then ask for the readback. Waiting on the orbit too
+                // matters at depth, where it is the slow part.
                 if (++captureFrame_ == 5) {
                     pendingSavePath_ = ui::widen(options.capturePath);
                     quitAfterSave_ = true;
@@ -626,6 +717,72 @@ void Application::runSelfTestStep(uint32_t frame) {
 
         default:
             break;
+    }
+
+    // Frames 262-290 cover milestone 5: depths a double coordinate cannot
+    // address at all, where only the reference orbit makes the view meaningful.
+    switch (frame) {
+        case 262:
+            log::info("Self test: jump to 1e30");
+            viewport_.setCenter(kSeahorseReal, kSeahorseImag);
+            viewport_.setMagnification(1e30);
+            onViewportChanged();
+            return;
+
+        case 270:
+            checkOrbitAtDepth("1e30", 4);
+            return;
+
+        case 272:
+            log::info("Self test: jump to 1e100");
+            viewport_.setCenter(kSeahorseReal, kSeahorseImag);
+            viewport_.setMagnification(1e100);
+            onViewportChanged();
+            return;
+
+        case 280:
+            checkOrbitAtDepth("1e100", 8);
+            return;
+
+        case 282: {
+            // Panning by a pixel has to stay meaningful at a depth where the
+            // absolute coordinate has no bits left to express it.
+            const int digits = viewport_.requiredDecimalDigits();
+            const std::string before = viewport_.centerXString(digits);
+            viewport_.panByPixels(1.0, 0.0);
+            const std::string after = viewport_.centerXString(digits);
+            if (before == after) {
+                log::error("Self test: a one-pixel pan at 1e100 changed nothing");
+                selfTestFailed_ = true;
+            } else {
+                log::info("Self test: one-pixel pan at 1e100 moved the centre");
+            }
+            onViewportChanged();
+            return;
+        }
+
+        default:
+            break;
+    }
+}
+
+void Application::checkOrbitAtDepth(const char* label, int expectedLimbs) {
+    log::info("Self test: at {} orbit has {} points, {} limbs ({} required), pending {}", label,
+              orbit_.length, orbit_.limbCount, viewport_.requiredLimbs(),
+              orbitPending_ ? "yes" : "no");
+
+    if (!orbit_.usable()) {
+        log::error("Self test: no usable reference orbit at {}", label);
+        selfTestFailed_ = true;
+    }
+    if (orbit_.limbCount < expectedLimbs) {
+        log::error("Self test: expected >= {} limbs at {}, got {}", expectedLimbs, label,
+                   orbit_.limbCount);
+        selfTestFailed_ = true;
+    }
+    if (!orbitUsable()) {
+        log::error("Self test: the orbit at {} was not accepted for the current view", label);
+        selfTestFailed_ = true;
     }
 }
 

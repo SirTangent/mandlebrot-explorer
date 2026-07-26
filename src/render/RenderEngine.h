@@ -12,13 +12,16 @@
 namespace mex {
 
 // The renderer's view of the scene: a plain snapshot with no BigFloat in it, so
-// the render layer never depends on the maths layer (design §3).
+// the render layer never depends on the maths layer (design §3). Coordinates are
+// deltas from the reference orbit's centre, never absolute -- that is what keeps
+// them representable in a double at deep zoom.
 struct ViewParams {
-    double originX = 0.0;
-    double originY = 0.0;
+    double deltaOriginX = 0.0;
+    double deltaOriginY = 0.0;
     double stepX = 0.0;
     double stepY = 0.0;
     int maxIterations = 512;
+    int orbitLength = 0;
 };
 
 // Owns every Vulkan object and is driven entirely from the main thread
@@ -40,6 +43,9 @@ public:
 
     // Marks the iteration image stale; the next frame re-dispatches compute.
     void setView(const ViewParams& params);
+
+    // Hands the reference orbit to the GPU. Interleaved x, y per point.
+    void uploadOrbit(const std::vector<double>& points);
 
     // Palette and colour cycling only re-run the cheap colour pass.
     void setPalette(int index);

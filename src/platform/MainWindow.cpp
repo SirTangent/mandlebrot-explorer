@@ -236,6 +236,12 @@ LRESULT MainWindow::mainProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
             }
             return 0;
 
+        case kMessageOrbitReady:
+            if (callbacks_.onOrbitReady) {
+                callbacks_.onOrbitReady();
+            }
+            return 0;
+
         case WM_COMMAND:
             // Menu items and accelerators arrive with a null control handle;
             // the panel's own controls are handled by the panel window.

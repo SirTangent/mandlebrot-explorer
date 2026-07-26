@@ -5,7 +5,11 @@
 #include <cstdint>
 #include <string>
 
+#include <memory>
+
 #include "app/InputController.h"
+#include "math/OrbitWorker.h"
+#include "math/ReferenceOrbit.h"
 #include "math/Viewport.h"
 #include "platform/MainWindow.h"
 #include "render/RenderEngine.h"
@@ -17,7 +21,7 @@ struct AppOptions {
     // UI-command sequence, then exit. Exit code is non-zero on any validation
     // error or failed check.
     bool selfTest = false;
-    uint32_t selfTestFrames = 270;
+    uint32_t selfTestFrames = 290;
 
     // --goto=<real>,<imag>,<magnification>: open directly at a location. The
     // command-line twin of the Go-to-location dialog (design review §10 P2).
@@ -47,10 +51,17 @@ public:
 private:
     void pumpAndRender(const AppOptions& options);
     void runSelfTestStep(uint32_t frame);
+    void checkOrbitAtDepth(const char* label, int expectedLimbs);
     void onViewportChanged();
     void onKeyDown(int virtualKey);
     void onCommand(int commandId);
     void pushViewToRenderer();
+
+    // Reference-orbit lifecycle. The current orbit is kept until a replacement
+    // arrives, so panning and zooming stay live while one computes.
+    bool orbitUsable() const;
+    void requestOrbitIfNeeded();
+    void onOrbitReady();
 
     void setIterations(int iterations);
     void setPalette(int index);
@@ -73,6 +84,12 @@ private:
     RenderEngine renderer_;
     Viewport viewport_;
     InputController input_;
+
+    std::unique_ptr<OrbitWorker> orbitWorker_;
+    ReferenceOrbit orbit_;
+    bool orbitPending_ = false;
+    uint64_t orbitRequestGeneration_ = 0;
+    uint64_t orbitsComputed_ = 0;
 
     bool needsRedraw_ = true;
     bool viewDirty_ = true;
