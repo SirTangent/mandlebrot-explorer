@@ -1,0 +1,137 @@
+classDiagram
+    direction TB
+
+    class Application {
+        -MainWindow window
+        -RenderEngine renderer
+        -OrbitWorker orbitWorker
+        -Viewport viewport
+        -InputController input
+        +run() int
+        -onViewportChanged()
+        -onOrbitReady(OrbitData)
+        -onCommand(id)
+        -frame()
+    }
+
+    class InputController {
+        -bool dragging
+        -POINT lastPos
+        +onMouseDown/Move/Up/Wheel()
+        +isInteracting() bool
+    }
+
+    class MainWindow {
+        -HWND hwnd
+        -ControlPanel panel
+        -StatusBarView status
+        +create(callbacks)
+        +fractalHwnd() HWND
+        -wndProc(msg) LRESULT
+    }
+    class ControlPanel {
+        -HWND slider, edit, combo, buttons
+        +setIterations(int)
+        +setPalettes(names)
+    }
+    class StatusBarView {
+        +setCoords(text)
+        +setZoom(text)
+        +setProgress(text)
+    }
+    class ImageEncoder {
+        +savePng(path, pixels, w, h)$
+    }
+
+    class Viewport {
+        +BigFloat centerX, centerY
+        +double log2Zoom
+        +int maxIterations
+        +uint64 generation
+        +pixelToDelta(px, py) dvec2
+        +panByPixels(dx, dy)
+        +zoomAt(px, py, steps)
+        +requiredPrecisionBits() int
+    }
+    class BigFloat {
+        -int sign, exponent
+        -vector~uint64~ limbs
+        +add/sub/mul/cmp
+        +toDouble() double
+        +toDecimalString() string
+    }
+    class ReferenceOrbit {
+        +vector~dvec2~ z
+        +BigFloat refX, refY
+        +int iterations
+        +uint64 viewportGeneration
+    }
+    class OrbitWorker {
+        -jthread thread
+        -HWND notifyHwnd
+        +submit(OrbitJob)
+        +cancel()
+        +take() ReferenceOrbit
+    }
+
+    class RenderEngine {
+        -VulkanContext ctx
+        -Swapchain swapchain
+        -IterationPass iterPass
+        -ColorPass colorPass
+        -TileScheduler tiles
+        -PaletteLut palette
+        +init(HWND)
+        +uploadOrbit(ReferenceOrbit)
+        +setView(ViewParams)
+        +renderFrame() bool workRemaining
+        +setPalette(id)
+        +readbackImage() pixels
+        +resize(w, h)
+    }
+    class VulkanContext {
+        +instance, physicalDevice, device
+        +graphicsQueue  // also compute
+        +createBuffer/Image helpers
+    }
+    class Swapchain {
+        +acquire()/present()
+        +recreate(w, h)
+    }
+    class IterationPass {
+        -VkPipeline computePipeline
+        -orbit SSBO, iteration image
+        +dispatchTile(rect, ViewParams)
+    }
+    class ColorPass {
+        -VkPipeline gfxPipeline
+        +record(cmd, targetView)
+    }
+    class TileScheduler {
+        -deque~Tile~ pending
+        +invalidate(quality)
+        +nextTiles(n) vector~Tile~
+        +progress() float
+    }
+    class PaletteLut {
+        +select(id)  // rebuilds 1D LUT
+    }
+
+    Application *-- MainWindow
+    Application *-- RenderEngine
+    Application *-- OrbitWorker
+    Application *-- Viewport
+    Application *-- InputController
+    MainWindow *-- ControlPanel
+    MainWindow *-- StatusBarView
+    Viewport ..> BigFloat
+    OrbitWorker ..> ReferenceOrbit : produces
+    ReferenceOrbit ..> BigFloat
+    RenderEngine *-- VulkanContext
+    RenderEngine *-- Swapchain
+    RenderEngine *-- IterationPass
+    RenderEngine *-- ColorPass
+    RenderEngine *-- TileScheduler
+    RenderEngine *-- PaletteLut
+    Application ..> ImageEncoder : save
+    MainWindow ..> Application : callbacks

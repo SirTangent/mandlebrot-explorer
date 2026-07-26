@@ -1,0 +1,14 @@
+# Build output
+build/
+out/
+cmake-build-*/
+*.user
+*.log
+
+# IDE local state
+.vs/
+.idea/
+CMakeUserPresets.json
+
+# Local scratch
+session.txt

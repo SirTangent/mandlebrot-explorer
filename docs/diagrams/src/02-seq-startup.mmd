@@ -1,0 +1,18 @@
+sequenceDiagram
+    participant M as main()
+    participant A as Application
+    participant W as MainWindow
+    participant R as RenderEngine
+    participant O as OrbitWorker
+    M->>A: construct + run()
+    A->>W: create() — RegisterClassEx, CreateWindowEx,<br/>child controls, menu, accelerators
+    A->>R: init(fractalHwnd) — instance, pick device<br/>(require shaderFloat64), device+queue,<br/>Win32 surface, swapchain, pipelines, LUT
+    A->>O: start worker thread (idle)
+    A->>A: viewport = default (center −0.75+0i, zoom 0.35)
+    A->>O: submit initial OrbitJob
+    O-->>A: WM_APP_ORBIT_READY
+    A->>R: uploadOrbit + setView, invalidate tiles
+    loop message pump
+        A->>A: PeekMessage / Translate / Dispatch
+        A->>R: renderFrame() while work pending, else block in GetMessage
+    end

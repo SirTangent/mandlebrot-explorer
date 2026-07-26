@@ -1,0 +1,34 @@
+sequenceDiagram
+    actor U as User
+    participant W as MainWindow(wndProc)
+    participant I as InputController
+    participant V as Viewport
+    participant A as Application
+    participant O as OrbitWorker
+    participant R as RenderEngine
+    U->>W: WM_MOUSEWHEEL over fractal view
+    W->>I: onWheel(pt, delta)
+    I->>V: zoomAt(pt, steps)  — BigFloat center adjust,<br/>log2Zoom += steps, generation++
+    I->>A: viewportChanged()
+    A->>A: orbit still valid?<br/>(precision ok ∧ ref near view ∧ orbitLen ≥ maxIter)
+    alt orbit reusable
+        A->>R: setView(new ViewParams)
+        A->>R: invalidate(LOW_RES)
+    else orbit stale
+        A->>O: cancel(), then submit(OrbitJob{center, bits, maxIter, gen})
+        A->>R: setView (old orbit, best effort preview)
+        A->>R: invalidate(LOW_RES)
+        O-->>A: WM_APP_ORBIT_READY (async, ms..s later)
+        A->>A: discard if job.gen ≠ viewport.gen
+        A->>R: uploadOrbit + setView
+        A->>R: invalidate(LOW_RES)
+    end
+    Note over A,R: each pump iteration while interacting:
+    A->>R: renderFrame() → 1 low-res dispatch + color pass + present
+    U->>W: (mouse idle 150 ms / WM_LBUTTONUP)
+    A->>R: invalidate(FULL_RES)
+    loop until TileScheduler empty
+        A->>R: renderFrame() → N full-res tiles + color pass + present
+        A->>W: status.setProgress(...)
+    end
+    A->>W: status: render time, final coords
